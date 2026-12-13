@@ -1,97 +1,154 @@
-const toggle = document.querySelector("#enabled");
+const summarizeButton = document.querySelector("#summarize");
+const listenButton = document.querySelector("#listen");
 const status = document.querySelector("#status");
+const summaryList = document.querySelector("#summary");
+const playback = document.querySelector("#playback");
 
-async function loadSetting() {
-  try {
-    const { enabled } = await chrome.storage.local.get({ enabled: false });
-    toggle.checked = enabled;
-    status.textContent = enabled ? "Reader is On" : "Reader is Off";
-    toggle.disabled = false;
-  } catch {
-    status.textContent = "Could not load the reader setting.";
-  }
+const sentenceSegmenter = new Intl.Segmenter(undefined, { granularity: "sentence" });
+const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+const commonWords = new Set(
+  ("a an and are as at be been but by can do for from had has have how i in is it its " +
+    "of on or s so that the their them there they this to was we were what when which " +
+    "who will with would you your").split(" ")
+);
+
+let summary = [];
+let audioUrl;
+
+function readPageText() {
+  const root = document.querySelector('main, [role="main"]') ||
+    document.querySelector("article") || document.body;
+  if (!root) return "";
+
+  const paragraphs = Array.from(root.querySelectorAll("p, li"))
+    .filter((block) => !block.closest('nav, aside, footer, form, [aria-hidden="true"]'))
+    .filter((block) => !block.querySelector("p, li"))
+    .filter((block) => block.getClientRects().length && getComputedStyle(block).visibility === "visible")
+    .map((block) => block.innerText.trim())
+    .filter(Boolean);
+
+  return (paragraphs.join("\n") || root.innerText || "").trim().slice(0, 50_000);
 }
 
-toggle.addEventListener("change", async () => {
-  const enabled = toggle.checked;
-  if (!enabled) chrome.tts.stop();
-  toggle.disabled = true;
+function summarizeText(text) {
+  const sentences = [...new Set(
+    text.split(/\n+/)
+      .flatMap((paragraph) => Array.from(sentenceSegmenter.segment(paragraph), ({ segment }) =>
+        segment.replace(/\s+/g, " ").trim()))
+      .filter(Boolean)
+  )];
 
-  try {
-    await chrome.storage.local.set({ enabled });
-    status.textContent = enabled ? "Reader is On" : "Reader is Off";
-  } catch {
-    toggle.checked = !enabled;
-    status.textContent = "Could not save the reader setting.";
-  } finally {
-    toggle.disabled = false;
+  const candidates = sentences.filter((sentence) =>
+    sentence.length >= 45 &&
+    sentence.length <= 450 &&
+    !sentence.endsWith(":") &&
+    !/^(for (?:more|further) information|(?:read|learn|see) more)\b/i.test(sentence)
+  );
+  if (!candidates.length) {
+    const shortSentences = sentences.filter((sentence) => sentence.length <= 450);
+    if (shortSentences.length) return shortSentences.slice(0, 3);
+    const first = sentences[0];
+    if (!first) return [];
+    const excerpt = first.slice(0, 450);
+    const lastSpace = excerpt.lastIndexOf(" ");
+    return [`${lastSpace > 0 ? excerpt.slice(0, lastSpace) : excerpt}…`];
   }
-});
 
-loadSetting();
-document.querySelector("#read-aloud").addEventListener("click", async () => {
-  if (toggle.disabled || !toggle.checked) {
-    status.textContent = "Enable Page Reader first.";
-    return;
+  const terms = candidates.map((sentence) => new Set(
+    Array.from(wordSegmenter.segment(sentence.toLowerCase()))
+      .filter(({ isWordLike, segment }) => isWordLike && !commonWords.has(segment))
+      .map(({ segment }) => segment)
+  ));
+
+  const frequency = new Map();
+  for (const words of terms) {
+    for (const word of words) {
+      frequency.set(word, (frequency.get(word) ?? 0) + 1);
+    }
+  }
+
+  return candidates.map((sentence, index) => {
+    const words = terms[index];
+    const score = Array.from(words).reduce((total, word) => total + frequency.get(word), 0);
+    return { sentence, index, score: score / Math.sqrt(Math.max(words.size, 1)) };
+  })
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, 3)
+    .sort((a, b) => a.index - b.index)
+    .map(({ sentence }) => sentence);
+}
+
+summarizeButton.addEventListener("click", async () => {
+  summarizeButton.disabled = true;
+  status.textContent = "Summarizing page…";
+  summary = [];
+  summaryList.replaceChildren();
+  summaryList.hidden = true;
+  listenButton.hidden = true;
+  playback.hidden = true;
+
+  if (audioUrl) {
+    playback.pause();
+    playback.removeAttribute("src");
+    playback.load();
+    URL.revokeObjectURL(audioUrl);
+    audioUrl = undefined;
   }
 
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    const [{ result: text }] = await chrome.scripting.executeScript({
+    const [injection] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: () => {
-        const content = document.querySelector("main, article") || document.body;
-        return content.innerText.trim();
-      }
+      func: readPageText
     });
+    summary = summarizeText(injection.result);
 
-    if (!text) {
-      status.textContent = "No readable text found.";
+    if (!summary.length) {
+      status.textContent = "No readable text found on this page.";
       return;
     }
 
-    const chunks = text.match(/.{1,2500}(?:\s|$)|.{1,2500}/gs);
-    chrome.tts.stop();
-status.textContent = "Waiting for speech…";
-
-for (const chunk of chunks) {
-  await chrome.tts.speak(chunk, {
-    enqueue: true,
-    onEvent(event) {
-      if (event.type === "start") {
-        status.textContent = "Speech engine started.";
-      }
-      if (event.type === "error") {
-        status.textContent = event.errorMessage || "Speech engine reported an error.";
-      }
+    for (const sentence of summary) {
+      const item = document.createElement("li");
+      item.textContent = sentence;
+      summaryList.append(item);
     }
-  });
-}
+    summaryList.hidden = false;
+    listenButton.hidden = false;
+    status.textContent = "Summary ready.";
   } catch {
-    status.textContent = "Could not read this tab. Try a regular webpage.";
+    status.textContent = "Could not summarize this tab. Try a regular webpage.";
+  } finally {
+    summarizeButton.disabled = false;
   }
 });
-document.querySelector("#podcast-summary").addEventListener("click", async () => {
-  status.textContent = "Asking Piper to speak…";
+
+listenButton.addEventListener("click", async () => {
+  summarizeButton.disabled = true;
+  listenButton.disabled = true;
+  status.textContent = "Preparing audio…";
 
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    const text = `Welcome to Page Reader. Today we're looking at ${tab?.title || "this page"}.`;
     const response = await fetch("http://127.0.0.1:5055/synthesize", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text })
+      body: JSON.stringify({ text: summary.join(" ") }),
+      signal: AbortSignal.timeout(60_000)
     });
-
     if (!response.ok) throw new Error(`Piper returned HTTP ${response.status}`);
 
-    const audioUrl = URL.createObjectURL(await response.blob());
-    const audio = new Audio(audioUrl);
-    audio.addEventListener("ended", () => URL.revokeObjectURL(audioUrl), { once: true });
-
-    await audio.play();
-    status.textContent = "Playing the Piper test…";
-  } catch (error) {
-    status.textContent = `Piper test failed. ${error.message}`;
+    audioUrl = URL.createObjectURL(await response.blob());
+    playback.src = audioUrl;
+    playback.hidden = false;
+    listenButton.hidden = true;
+    status.textContent = "Audio ready.";
+    await playback.play().catch(() => {
+      status.textContent = "Press Play to listen.";
+    });
+  } catch {
+    status.textContent = "Could not load audio. Check that Piper is running, then try again.";
+  } finally {
+    summarizeButton.disabled = false;
+    listenButton.disabled = false;
   }
 });

@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "Page Reader",
-  "version": "0.1.0",
-  "description": "Read the current page aloud when you choose.",
-  "permissions": ["storage", "activeTab", "scripting", "tts"],
+  "name": "Page Summarizer",
+  "version": "0.2.0",
+  "description": "Get a short summary of the current webpage.",
+  "permissions": ["activeTab", "scripting"],
   "host_permissions": ["http://127.0.0.1/*"],
   "action": {
-  "default_popup": "popup.html"
-}
+    "default_popup": "popup.html"
+  }
 }

@@ -2,18 +2,24 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Page Reader</title>
+  <title>Page Summarizer</title>
+  <style>
+    body { width: 340px; margin: 16px; font: 14px/1.5 system-ui, sans-serif; }
+    h1 { margin: 0 0 12px; font-size: 20px; }
+    ul { max-height: 320px; overflow-y: auto; padding-inline-start: 20px; }
+    li + li { margin-top: 8px; }
+    button { padding: 6px 12px; font: inherit; cursor: pointer; }
+    audio { width: 100%; }
+    #status:empty { margin: 0; }
+  </style>
 </head>
 <body>
-  <h1>Page Reader</h1>
-  <p>Should I read this page aloud?</p>
-  <button type="button" id="read-aloud">Read aloud</button>
-  <button type="button" id="podcast-summary">Podcast summary</button>
-  <label>
-    <input id="enabled" type="checkbox" disabled>
-    Enable page reader
-  </label>
-  <p id="status" role="status">Loading…</p>
+  <h1>Page Summarizer</h1>
+  <button type="button" id="summarize">Summarize page</button>
+  <p id="status" role="status"></p>
+  <ul id="summary" aria-label="Page summary" hidden></ul>
+  <button type="button" id="listen" hidden>Listen to summary</button>
+  <audio id="playback" aria-label="Spoken summary" controls hidden></audio>
   <script src="popup.js"></script>
 </body>
 </html>
